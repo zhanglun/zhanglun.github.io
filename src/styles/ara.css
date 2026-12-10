@@ -92,6 +92,8 @@ img.px,
 .px {
   font-family: "Fusion Pixel", ui-monospace, monospace;
   font-weight: 400;
+  /* 像素字体禁合成粗体/斜体:算法加粗会把 12px 网格涂糊出灰边 */
+  font-synthesis: none;
   -webkit-font-smoothing: none;
   -moz-osx-font-smoothing: unset;
   font-smooth: never;

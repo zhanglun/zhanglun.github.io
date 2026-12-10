@@ -18,6 +18,11 @@ import {
   SLIME_FRAMES,
   CAMPFIRE_FRAMES,
   buildGroundVariants,
+  buildWetVariants,
+  buildPuddleFrame,
+  buildMound,
+  buildPond,
+  buildFlowerField,
   buildPathTiles,
   buildIndoorVariants,
   buildNameplate,
@@ -64,6 +69,7 @@ import {
   FIREFLY_SPOTS,
   LAKE_FISH_SPOT,
   TREASURE_SPOTS,
+  PUDDLE_SPOTS,
   Ground,
   FURN_LOOKS,
   type BuildingDef,
@@ -211,6 +217,7 @@ let modalOpen = false; // HUD 面板打开时锁场景输入
 export class WorldScene extends Phaser.Scene {
   private solid!: Uint8Array;
   private groundRt!: Phaser.GameObjects.RenderTexture;
+  private wetRt!: Phaser.GameObjects.RenderTexture;
   private player!: Phaser.GameObjects.Sprite;
   private lastPrompt = "";
   private npcs: {
@@ -259,6 +266,17 @@ export class WorldScene extends Phaser.Scene {
   // > 日期哈希,四级优先级见 resolveWeather()
   private weather: WeatherKind = "clear";
   private weatherFx?: Phaser.GameObjects.Particles.ParticleEmitter;
+  // 雨势 0-1 渐变(0=无雨,1=全雨):粒子量/雨声/水洼/地面湿润度都由它驱动,
+  // 切换天气时渐进过渡,不再一帧内雨点铺满屏幕
+  private rainAmount = 0;
+  // 水洼实体(雨天显形):gen-puddle 纹理两帧交替 + alpha 随雨势淡入
+  private puddles: Phaser.GameObjects.Image[] = [];
+  private puddleFrame = 0;
+  private puddleTimer = 0;
+  // 雨天湿地面:groundRt 重绘暗色变体的目标 alpha(0=干,1=全湿),渐变逼近
+  private wetGround = 0;
+  // 雨天色罩(淡蓝灰,盖在夜幕之下雨幕之上)
+  private rainTint!: Phaser.GameObjects.Rectangle;
   private isSpring = false; // 3-5 月:晴天飘樱花瓣
   private isAutumn = false; // 9-11 月:晴天飘落叶
   private fireflies: {
@@ -382,6 +400,13 @@ export class WorldScene extends Phaser.Scene {
       buildGroundVariants(dirtColor, "dirt").forEach((cv, i) =>
         this.textures.addCanvas(`town-dirt-v${i}`, cv)
       );
+      // 湿地面变体(雨天整体变暗,由 wetGround alpha 混合两层 groundRt 达成)
+      buildWetVariants(grassColor).forEach((cv, i) =>
+        this.textures.addCanvas(`town-grass-wet${i}`, cv)
+      );
+      buildWetVariants(dirtColor).forEach((cv, i) =>
+        this.textures.addCanvas(`town-dirt-wet${i}`, cv)
+      );
       // 路径贴片:16 种邻接组合(位 N=1 E=2 S=4 W=8,置位 = 该侧是草)
       const pathTiles = buildPathTiles(grassColor, dirtColor);
       pathTiles.forEach((cv, i) =>
@@ -434,6 +459,14 @@ export class WorldScene extends Phaser.Scene {
       this.textures.addCanvas("gen-duck1", buildDuckFrame(true));
       this.textures.addCanvas("gen-lily", buildLily());
       this.textures.addCanvas("gen-leaf", buildLeaf());
+      this.textures.addCanvas("gen-mound0", buildMound(0));
+      this.textures.addCanvas("gen-mound1", buildMound(1));
+      this.textures.addCanvas("gen-pond", buildPond());
+      this.textures.addCanvas("gen-flowerfield0", buildFlowerField(0));
+      this.textures.addCanvas("gen-flowerfield1", buildFlowerField(1));
+      // 雨天水洼(两帧涟漪交替)
+      this.textures.addCanvas("gen-puddle0", buildPuddleFrame(false));
+      this.textures.addCanvas("gen-puddle1", buildPuddleFrame(true));
       for (let y = 0; y < WORLD_H; y++) {
         for (let x = 0; x < WORLD_W; x++) {
           const v = ground[y * WORLD_W + x];
@@ -454,6 +487,54 @@ export class WorldScene extends Phaser.Scene {
           }
         }
       }
+      // 湿地面层:同布局重绘暗色变体,alpha 随雨势渐变(0=全透明不可见)。
+      // 放在 RT 之上、实体之下(depth 0.5),雨天整片地面缓缓变暗出「湿感」。
+      // 路面格先湿草后湿泥(方齿路缘在湿层用湿草近似,叠在干路上方齿仍可见)
+      this.wetRt = this.add
+        .renderTexture(0, 0, WORLD_W * TILE, WORLD_H * TILE)
+        .setOrigin(0)
+        .setDepth(0.5);
+      this.wetRt.setAlpha(0);
+      for (let y = 0; y < WORLD_H; y++) {
+        for (let x = 0; x < WORLD_W; x++) {
+          const v = ground[y * WORLD_W + x];
+          if (v === Ground.DIRT) {
+            // 与干层同序:湿草垫底、湿泥覆盖——湿泥格中央是湿的,方齿草缘
+            // 露出湿草色,干路的方齿轮廓仍透出,不糊边
+            this.wetRt.draw(
+              `town-grass-wet${(x * 7 + y * 13) % 4}`,
+              x * TILE,
+              y * TILE
+            );
+            this.wetRt.draw(
+              `town-dirt-wet${(x * 7 + y * 13) % 4}`,
+              x * TILE,
+              y * TILE
+            );
+          } else {
+            this.wetRt.draw(
+              `town-grass-wet${(x * 7 + y * 13) % 4}`,
+              x * TILE,
+              y * TILE
+            );
+          }
+        }
+      }
+
+      // ---- 雨天水洼:数据驱动点位,初始隐藏,雨势渐大时逐个淡入 ----
+      this.puddles = [];
+      PUDDLE_SPOTS.forEach(([px, py], i) => {
+        const img = this.add
+          .image(
+            (px + 0.5) * TILE,
+            (py + 0.5) * TILE,
+            i % 2 ? "gen-puddle1" : "gen-puddle0"
+          )
+          .setOrigin(0.5)
+          .setDepth(py * TILE - 0.4)
+          .setAlpha(0);
+        this.puddles.push(img);
+      });
 
       // ---- 碰撞网格与装饰物 ----
       this.solid = new Uint8Array(WORLD_W * WORLD_H);
@@ -481,8 +562,12 @@ export class WorldScene extends Phaser.Scene {
         }
         img.setDepth((p.ty + h) * TILE);
         if (p.solidAuto) {
-          // 平铺地形(湖面):贴地渲染,深度压到地面层,实体画在其上
+          // 平铺地形(湖面/池塘):贴地渲染,深度压到地面层,实体画在其上
           img.setDepth(p.ty * TILE - 1);
+        }
+        if (p.groundLevel) {
+          // 平铺地面装饰(花田/水洼):压到地面层之上、实体之下
+          img.setDepth(p.ty * TILE - 0.5);
         }
         if (p.image?.startsWith("sv-mush-")) {
           // 蘑菇丛:登记采集点;今日已采的隐藏
@@ -548,8 +633,9 @@ export class WorldScene extends Phaser.Scene {
             }
           }
         } else if (p.solid) {
-          // 树只挡底行（树冠可从后面走过），小件整格
-          const solidRows = h >= 3 ? 1 : h;
+          // 树只挡底行（树冠可从后面走过），小件整格;土丘(2x2)只挡底行,
+          // 上行可走(隆起观感,角色能踩上丘顶格)
+          const solidRows = h >= 3 ? 1 : h === 2 ? 1 : h;
           for (let j = 0; j < solidRows; j++)
             for (let i = 0; i < w; i++) mark(p.tx + i, p.ty + h - 1 - j);
         }
@@ -894,6 +980,11 @@ export class WorldScene extends Phaser.Scene {
         .rectangle(0, 0, WORLD_W * TILE, WORLD_H * TILE, 0x0b1030, 0)
         .setOrigin(0)
         .setDepth(10_000);
+      // 雨色罩:淡蓝灰压暗整个画面(雨势渐变驱动 alpha,放在夜幕之上)
+      this.rainTint = this.add
+        .rectangle(0, 0, WORLD_W * TILE, WORLD_H * TILE, 0x4a5a6e, 0)
+        .setOrigin(0)
+        .setDepth(10_000.5);
 
       // ---- 相机 ----
       const cam = this.cameras.main;
@@ -934,12 +1025,14 @@ export class WorldScene extends Phaser.Scene {
       });
       bindBus(this, EV.travel, (id: string) => this.travelTo(id));
 
-      // ---- 调试边框（?debug=1 进入或按 D 切换）----
+      // ---- 调试边框（?debug=1 进入或 Shift+D 切换）----
+      // 不能绑裸 D：D 同时是向右移动键，走一步就误触红绿 debug 框。
       this.debugGfx = this.add
         .graphics()
         .setDepth(99998)
         .setVisible(this.debugOn);
-      kb.on("keydown-D", () => {
+      kb.on("keydown-D", (e: KeyboardEvent) => {
+        if (!e.shiftKey) return;
         this.debugOn = !this.debugOn;
         this.debugGfx!.setVisible(this.debugOn);
       });
@@ -1034,13 +1127,22 @@ export class WorldScene extends Phaser.Scene {
   // HUD 切换天气按钮 / 实况解析落地时同步:换源重建雨雪粒子。
   // 环境音(雨声)与村民作息由下一帧 updateNight 按 this.weather 自动收敛,
   // 这里不用管。
+  // 雨→其他:雨幕不瞬删——旧 emitter 留给 updateRain 随 rainAmount 渐隐
+  // (fadeOutRain 挂 stopped 兜底),新粒子源立即重建;其他情形直接换。
   private syncWeatherFromBridge() {
     const next = this.resolveWeather(
       new URLSearchParams(location.search).get("weather")
     );
     if (next === this.weather) return;
     this.weather = next;
-    this.weatherFx?.destroy();
+    if (next !== "rain" && this.weatherFx) {
+      const old = this.weatherFx;
+      old.stop();
+      this.time.delayedCall(2600, () => old.destroy());
+      this.weatherFx = undefined;
+    } else {
+      this.weatherFx?.destroy();
+    }
     this.weatherFx = this.buildWeatherFx();
   }
 
@@ -1105,6 +1207,9 @@ export class WorldScene extends Phaser.Scene {
       });
       fx.setScrollFactor(0);
       fx.setDepth(10_002);
+      // 雨势渐入:emitter 整体 alpha 从 0 淡到 1,由 update 里的 rainAmount
+      // 每帧逼近;初见雨不再是一帧内「哗」地铺满
+      fx.setAlpha(0);
       return fx;
     }
     const fx = this.add.particles(0, 0, "gen-snow", {
@@ -1143,6 +1248,7 @@ export class WorldScene extends Phaser.Scene {
     this.updatePet(dt);
     this.updateClouds(dt);
     this.updateBirds(dt);
+    this.updateRain(dt);
     this.updateFireflies(dt);
     this.updateFishShadow(dt);
     this.updateDuck(dt);
@@ -1434,6 +1540,55 @@ export class WorldScene extends Phaser.Scene {
       if (b.spr.x < -30 || b.spr.x > WORLD_W * TILE + 30) {
         b.spr.destroy();
         this.birds.splice(i, 1);
+      }
+    }
+  }
+
+  // ---- 雨势渐变:粒子 alpha/色罩/湿地面/水洼/雨声全部由 rainAmount 驱动 ----
+  // 雨势用 2s 左右完成 0↔1 过渡(约 0.5/s),切换天气不再生硬。
+  // 水洼按「雨势阈值 + 顺序错峰」淡入:小雨先出现路面上第一洼,
+  // 大雨才全部铺开,模拟积水过程。
+  private updateRain(dt: number) {
+    const want = this.weather === "rain" ? 1 : 0;
+    this.rainAmount = Phaser.Math.Linear(
+      this.rainAmount,
+      want,
+      Math.min(1, dt * 0.7)
+    );
+    const r = this.rainAmount;
+    const raining = r > 0.01;
+    // 场景重启竞态守卫:重启瞬间 wetRt/rainTint 可能已销毁
+    if (!this.wetRt || !this.rainTint || !this.wetRt.active) return;
+    // 雨粒子:整体 alpha 渐变;停雨后 emitter alpha 到 0 再销毁由
+    // syncWeatherFromBridge 兜底(切源重建),这里只管视觉强度
+    if (this.weatherFx && this.weather === "rain")
+      this.weatherFx.setAlpha(r);
+    // 雨色罩:雨势 × 0.16,压出灰蒙湿气(夜幕之上,不抢夜景)
+    this.rainTint.setFillStyle(0x4a5a6e, r * 0.16);
+    this.rainTint.setPosition(
+      this.cameras.main.scrollX,
+      this.cameras.main.scrollY
+    );
+    // 湿地面:雨势超过 0.25 才开始渗,渐暗到 0.55 封顶(不至于漆黑)
+    this.wetGround = raining
+      ? Math.min(0.55, Math.max(0, (r - 0.25) / 0.75) * 0.55)
+      : 0;
+    this.wetRt.setAlpha(this.wetGround);
+    // 水洼:雨势 0.45 起按序淡入,每洼错开 0.06 阈值;alpha 封顶 0.9
+    for (let i = 0; i < this.puddles.length; i++) {
+      const p = this.puddles[i];
+      const threshold = 0.45 + i * 0.06;
+      const a = r >= threshold ? Math.min(0.9, ((r - threshold) / 0.3) * 0.9) : 0;
+      p.setAlpha(a);
+    }
+    // 涟漪:雨天两帧慢交替(1.1s/帧),干地不跳帧
+    if (raining) {
+      this.puddleTimer += dt;
+      if (this.puddleTimer > 1.1) {
+        this.puddleTimer = 0;
+        this.puddleFrame = 1 - this.puddleFrame;
+        const tex = `gen-puddle${this.puddleFrame}`;
+        for (const p of this.puddles) p.setTexture(tex);
       }
     }
   }

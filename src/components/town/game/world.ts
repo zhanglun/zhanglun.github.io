@@ -83,6 +83,7 @@ export interface PropDef {
   solid?: boolean;
   solidAuto?: boolean; // 逐格读纹理自动标碰撞(蓝色=水,sv-lake 专用)
   center?: boolean; // 小件在格内居中
+  groundLevel?: boolean; // 平铺在地面层(水洼/土丘等,不挡路不遮挡实体)
 }
 
 export interface NpcDef {
@@ -301,6 +302,35 @@ export const MUSHROOM_SPOTS: [number, number][] = [
   [50, 33],
   [6, 26],
 ];
+// 雨天水洼点(仅雨中/雨后出现;铺在路上和草地上,可踩不挡路)。
+// 手工挑的格:横街路面上 3 个(踩水观感)、广场 2 个、草地 4 个,
+// 全部避开门前格/交互点/宝藏点(与 buildProps 占位规则同源)。
+export const PUDDLE_SPOTS: [number, number][] = [
+  [15, 20], // 横街西段
+  [48, 21], // 横街东段
+  [22, 20], // 横街中段
+  [27, 24], // 广场西南
+  [33, 18], // 广场北(黑板旁)
+  [9, 25], // 西南草地
+  [43, 12], // 东北草地
+  [17, 31], // 南部草地
+  [55, 20], // 东部草地
+];
+// 高地土丘(草地上微微隆起的小丘;底行挡路,顶行可走)。
+// 占 2x2 格,已核对避开:建筑占格/门前小径/广场/湖心岛/树丛/宝藏与蘑菇点。
+export const MOUND_SPOTS: [number, number][] = [
+  [13, 8], // 书屋东侧草地
+  [52, 26], // 东南草场北缘
+  [56, 7], // 东北角
+  [5, 30], // 西南角(湖心岛西侧)
+];
+// 小池塘(2x3 格水面,填在南侧空草地,与湖心岛呼应;逐格自动碰撞同 sv-lake)
+export const POND_SPOT = { tx: 40, ty: 33, cols: 2, rows: 3 };
+// 花田(3x2 格密集花丛点缀,纯装饰不挡路;确定性摆放)
+export const FLOWER_FIELD_SPOTS: [number, number][] = [
+  [21, 10], // 书屋西侧
+  [51, 17], // 工坊南侧
+];
 
 // 门格：底行中央；玩家踩门前格（自动）或按 E 进入
 export function doorOf(b: BuildingDef) {
@@ -365,13 +395,16 @@ export function buildProps(): PropDef[] {
       for (let i = 0; i < w; i++) taken.add(`${x + i},${y + j}`);
   };
   for (const b of buildings) occupy(b.tx, b.ty, b.w, b.h);
-  // 湖心岛:大块地形先占位(scripts/extract-town-sv.mjs 合成,含栈桥);
-  // 水面逐格碰撞由场景读纹理自动标记(PropDef.solidAuto)
-  occupy(2, 32, 14, 5);
   // 每日宝藏候选点占位(随机树/花不落点上)
   for (const [tx, ty] of TREASURE_SPOTS) occupy(tx, ty, 1, 1);
   // 蘑菇丛占位
   for (const [mx, my] of MUSHROOM_SPOTS) occupy(mx, my, 1, 1);
+  // 土丘占位(2x2)
+  for (const [hx, hy] of MOUND_SPOTS) occupy(hx, hy, 2, 2);
+  // 池塘占位
+  occupy(POND_SPOT.tx, POND_SPOT.ty, POND_SPOT.cols, POND_SPOT.rows);
+  // 花田占位(3x2)
+  for (const [fx, fy] of FLOWER_FIELD_SPOTS) occupy(fx, fy, 3, 2);
   for (let x = 0; x < WORLD_W; x++) {
     taken.add(`${x},20`);
     taken.add(`${x},21`);
@@ -457,6 +490,38 @@ export function buildProps(): PropDef[] {
     cols: 14,
     rows: 5,
     solidAuto: true,
+  });
+  // 南侧小池塘:与湖心岛同款逐格水面自动碰撞(场景读纹理标蓝)
+  props.push({
+    image: "gen-pond",
+    tx: POND_SPOT.tx,
+    ty: POND_SPOT.ty,
+    cols: POND_SPOT.cols,
+    rows: POND_SPOT.rows,
+    solidAuto: true,
+  });
+  // 高地土丘:草地隆起小丘(底行挡路,顶可走树)
+  MOUND_SPOTS.forEach(([hx, hy], i) => {
+    props.push({
+      image: i % 2 === 0 ? "gen-mound0" : "gen-mound1",
+      tx: hx,
+      ty: hy,
+      cols: 2,
+      rows: 2,
+      solid: true,
+    });
+  });
+  // 花田:密集花丛(纯装饰平铺,不挡路)
+  FLOWER_FIELD_SPOTS.forEach(([fx, fy], i) => {
+    props.push({
+      image: i % 2 === 0 ? "gen-flowerfield0" : "gen-flowerfield1",
+      tx: fx,
+      ty: fy,
+      cols: 3,
+      rows: 2,
+      center: true,
+      groundLevel: true,
+    });
   });
   // 蘑菇丛(每日采集)
   MUSHROOM_SPOTS.forEach(([mx, my], i) => {

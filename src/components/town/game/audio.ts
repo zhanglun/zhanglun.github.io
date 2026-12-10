@@ -29,7 +29,7 @@ export class TownAudio {
     this.ambTimer = Math.min(this.ambTimer, 0.6);
   }
 
-  /** 雨声循环(滤波白噪声,音量压低) */
+  /** 雨声循环(滤波白噪声):音量用 setTargetAtTime 渐入渐出,不再一瞬有声 */
   setRain(on: boolean): void {
     if (on === this.raining) return;
     this.raining = on;
@@ -47,15 +47,29 @@ export class TownAudio {
       flt.type = "lowpass";
       flt.frequency.value = 850;
       const g = ctx.createGain();
-      g.gain.value = 0.055;
+      g.gain.value = 0.0001;
+      // 约 1.4s 渐入到目标音量(时间常数 0.45 ≈ 3τ 达稳)
+      g.gain.setTargetAtTime(0.055, ctx.currentTime, 0.45);
       src.connect(flt).connect(g).connect(this.master!);
       src.start();
       this.rainSrc = src;
       this.rainGain = g;
     } else {
-      try {
-        this.rainSrc?.stop();
-      } catch {}
+      // 约 1.4s 渐出后停源,雨停不「咔」一声截断
+      const g = this.rainGain;
+      const src = this.rainSrc;
+      if (g && this.ctx) {
+        g.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.45);
+        window.setTimeout(() => {
+          try {
+            src?.stop();
+          } catch {}
+        }, 1500);
+      } else {
+        try {
+          src?.stop();
+        } catch {}
+      }
       this.rainSrc = null;
       this.rainGain = null;
     }

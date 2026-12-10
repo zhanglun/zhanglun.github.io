@@ -664,6 +664,176 @@ export function buildSnowFlake(): HTMLCanvasElement {
   return cv;
 }
 
+// ---- 雨天地面整体变暗:草/泥各压一版暗色调变体,雨停切回亮色 ----
+// baseColor 取 sv-grass / sv-dirt 基准色,整体压暗并微微偏蓝(湿感)
+export function buildWetVariants(
+  baseColor: [number, number, number]
+): HTMLCanvasElement[] {
+  const out: HTMLCanvasElement[] = [];
+  const [br, bg, bb] = baseColor;
+  // 压暗 18% 并向蓝偏 6:湿土/湿草的颜色特征
+  const wet = (v: number) =>
+    Math.max(0, Math.round(v * 0.82)) <= 0
+      ? 0
+      : Math.min(255, Math.round(v * 0.82) + 6);
+  const [wr, wg, wb] = [wet(br), wet(bg), wet(bb)];
+  const dark = `rgb(${Math.max(0, wr - 18)},${Math.max(0, wg - 20)},${Math.max(0, wb - 14)})`;
+  const light = `rgb(${Math.min(255, wr + 8)},${Math.min(255, wg + 10)},${Math.min(255, wb + 8)})`;
+  for (let v = 0; v < 4; v++) {
+    const cv = document.createElement("canvas");
+    cv.width = 16;
+    cv.height = 16;
+    const ctx = cv.getContext("2d")!;
+    ctx.fillStyle = `rgb(${wr},${wg},${wb})`;
+    ctx.fillRect(0, 0, 16, 16);
+    for (let i = 0; i < 5 + v * 2; i++) {
+      ctx.fillStyle = i % 2 === 0 ? dark : light;
+      ctx.fillRect((v * 37 + i * 13) % 15, (v * 23 + i * 7) % 15, 1, 1);
+    }
+    out.push(cv);
+  }
+  return out;
+}
+
+// ---- 雨后水洼(程序化;两帧涟漪,半透明蓝面 + 亮边;16x12)----
+// 两帧交替产生水面微光涟漪;不含雪天用(雪天另有积雪观感,水洼只属雨天)
+export function buildPuddleFrame(ripple: boolean): HTMLCanvasElement {
+  const cv = document.createElement("canvas");
+  cv.width = 16;
+  cv.height = 12;
+  const ctx = cv.getContext("2d")!;
+  // 水面:椭圆两段拼成不规则洼形,半透明(透出底下草/泥色)
+  ctx.fillStyle = "rgba(96, 138, 168, 0.42)";
+  ctx.beginPath();
+  ctx.ellipse(6, 6, 5.2, 3.1, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.ellipse(10, 7, 4.6, 2.6, 0, 0, Math.PI * 2);
+  ctx.fill();
+  // 洼缘:上亮下暗,模拟天光反射
+  ctx.fillStyle = "rgba(214, 234, 244, 0.5)";
+  ctx.fillRect(3, 3, 6, 1);
+  ctx.fillRect(8, 4, 5, 1);
+  ctx.fillStyle = "rgba(40, 66, 92, 0.5)";
+  ctx.fillRect(3, 9, 7, 1);
+  ctx.fillRect(10, 8, 4, 1);
+  // 涟漪帧:两小段白色高光弧线在水面游走
+  if (ripple) {
+    ctx.fillStyle = "rgba(236, 246, 252, 0.75)";
+    ctx.fillRect(4, 6, 3, 1);
+    ctx.fillRect(10, 7, 2, 1);
+  } else {
+    ctx.fillStyle = "rgba(236, 246, 252, 0.55)";
+    ctx.fillRect(6, 5, 3, 1);
+    ctx.fillRect(9, 8, 2, 1);
+  }
+  return cv;
+}
+
+// ---- 高地土丘(程序化;32x26 草丘,底缘土层断面;变体 0/1 石块点缀不同)----
+// 观感:草地上微微隆起的小丘。顶部圆弧草色,底部 4px 土色断面 + 草缘齿。
+export function buildMound(variant: 0 | 1): HTMLCanvasElement {
+  const cv = document.createElement("canvas");
+  cv.width = 32;
+  cv.height = 26;
+  const ctx = cv.getContext("2d")!;
+  // 丘体:三层椭圆堆出隆起轮廓
+  const body = (y: number, w: number, h: number, fill: string) => {
+    ctx.fillStyle = fill;
+    ctx.beginPath();
+    ctx.ellipse(16, y, w / 2, h / 2, 0, 0, Math.PI * 2);
+    ctx.fill();
+  };
+  body(19, 30, 13, "#6da34f"); // 基座草
+  body(14, 26, 11, "#7bb05a"); // 中层
+  body(10, 18, 8, "#8abc68"); // 峰顶亮面
+  // 土层断面(底部):压在基座下缘
+  ctx.fillStyle = "#8a5a33";
+  ctx.fillRect(3, 22, 26, 3);
+  ctx.fillStyle = "#a4703f";
+  ctx.fillRect(3, 22, 26, 1);
+  // 草缘齿(土与草交界)
+  ctx.fillStyle = "#5e8c61";
+  for (let i = 0; i < 13; i++) ctx.fillRect(3 + i * 2, 21, 2, 1);
+  // 变体点缀:0 = 顶上小石,1 = 坡面小白花
+  if (variant === 0) {
+    ctx.fillStyle = "#9aa39b";
+    ctx.fillRect(20, 8, 3, 2);
+    ctx.fillStyle = "#c2c9c0";
+    ctx.fillRect(20, 8, 3, 1);
+  } else {
+    ctx.fillStyle = "#fffdf5";
+    ctx.fillRect(11, 9, 1, 1);
+    ctx.fillRect(19, 12, 1, 1);
+    ctx.fillStyle = "#e0b23e";
+    ctx.fillRect(11, 9, 1, 1);
+    ctx.fillRect(19, 12, 1, 1);
+  }
+  return cv;
+}
+
+// ---- 小池塘(程序化;32x48 水面,与 sv-lake 同色系;静态水 + 岸缘)----
+// 场景对 solidAuto 的池子逐格读蓝色占比标碰撞,这里整块画满水色。
+export function buildPond(): HTMLCanvasElement {
+  const cv = document.createElement("canvas");
+  cv.width = 32;
+  cv.height = 48;
+  const ctx = cv.getContext("2d")!;
+  // 水体
+  ctx.fillStyle = "#4e7fa8";
+  ctx.fillRect(0, 0, 32, 48);
+  // 岸缘草齿(四周一圈,模拟草皮压水)
+  ctx.fillStyle = "#5e8c61";
+  for (let x = 0; x < 32; x += 2) {
+    ctx.fillRect(x, 0, 2, 3);
+    ctx.fillRect(x, 45, 2, 3);
+  }
+  for (let y = 0; y < 48; y += 2) {
+    ctx.fillRect(0, y, 3, 2);
+    ctx.fillRect(29, y, 3, 2);
+  }
+  // 水面波纹亮线
+  ctx.fillStyle = "#6fa0c4";
+  ctx.fillRect(6, 10, 9, 1);
+  ctx.fillRect(18, 22, 10, 1);
+  ctx.fillRect(5, 34, 8, 1);
+  ctx.fillStyle = "#8fc2de";
+  ctx.fillRect(12, 16, 5, 1);
+  ctx.fillRect(22, 40, 6, 1);
+  return cv;
+}
+
+// ---- 花田(程序化;48x32 草底密集花丛;两变体主花色不同)----
+export function buildFlowerField(variant: 0 | 1): HTMLCanvasElement {
+  const cv = document.createElement("canvas");
+  cv.width = 48;
+  cv.height = 32;
+  const ctx = cv.getContext("2d")!;
+  // 草底
+  ctx.fillStyle = "#7bb05a";
+  ctx.fillRect(0, 0, 48, 32);
+  ctx.fillStyle = "#6da34f";
+  for (let i = 0; i < 40; i++)
+    ctx.fillRect((i * 17) % 46, (i * 23) % 30, 2, 1);
+  // 密集花丛:主色 + 点缀白
+  const main = variant === 0 ? "#e8a8b8" : "#e8d488";
+  const accents = ["#fffdf5", "#d0122a", "#fffdf5"];
+  ctx.fillStyle = main;
+  for (let i = 0; i < 26; i++)
+    ctx.fillRect(2 + ((i * 11) % 44), 2 + ((i * 13) % 28), 2, 2);
+  accents.forEach((c, i) => {
+    ctx.fillStyle = c;
+    for (let k = 0; k < 6; k++)
+      ctx.fillRect(
+        3 + ((i * 19 + k * 13) % 42),
+        4 + ((i * 7 + k * 11) % 26),
+        1,
+        1
+      );
+  });
+  return cv;
+}
+
 // ---- 许愿井(程序化;石圈 + 井水 + 双柱横杆;16x20,原点底部居中)----
 export function buildWell(): HTMLCanvasElement {
   const cv = document.createElement("canvas");
